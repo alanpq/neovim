@@ -104,6 +104,40 @@ vim.api.nvim_create_autocmd("FileType", {
 	end,
 })
 
+-- linkedProjects in the git root's .vscode/settings.json are relative to the git root,
+-- but rustaceanvim's default root is the file's cargo workspace, so the paths resolve wrongly.
+-- We use the git root only when its linkedProjects include this file's cargo workspace.
+local function rust_root_dir(file, default)
+	local cargo_root = default(file)
+	local git = vim.fs.root(file, ".git")
+	if not cargo_root or not git or git == cargo_root then
+		return cargo_root
+	end
+
+	local util = require("codesettings.util")
+	local text = util.read_file(git .. "/.vscode/settings.json")
+	if not text then
+		return cargo_root
+	end
+	local ok, settings = pcall(util.json_decode, text)
+	if not ok or type(settings) ~= "table" then
+		return cargo_root
+	end
+	local ra = settings["rust-analyzer"]
+	local linked = settings["rust-analyzer.linkedProjects"] or (type(ra) == "table" and ra.linkedProjects)
+	if type(linked) ~= "table" then
+		return cargo_root
+	end
+
+	local manifest = vim.fs.normalize(cargo_root .. "/Cargo.toml")
+	for _, project in ipairs(linked) do
+		if type(project) == "string" and vim.fs.normalize(vim.fs.joinpath(git, project)) == manifest then
+			return git
+		end
+	end
+	return cargo_root
+end
+
 vim.g.rustaceanvim = {
 	tools = {
 		code_actions = {
@@ -111,6 +145,7 @@ vim.g.rustaceanvim = {
 		},
 	},
 	server = {
+		root_dir = rust_root_dir,
 		default_settings = {
 			["rust-analyzer"] = {
 				imports = {
