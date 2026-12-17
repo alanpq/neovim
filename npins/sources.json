@@ -331,19 +331,6 @@
       "url": "https://github.com/HiPhish/rainbow-delimiters.nvim/archive/3a0fc08dd39e8bf034a4cfef3f2845bd5f565a2e.tar.gz",
       "hash": "0aay17zs0vk4r1xws44n38b7ymjaxdpkcp9irhl3cl43yg765v98"
     },
-    "rust-tools.nvim": {
-      "type": "Git",
-      "repository": {
-        "type": "GitHub",
-        "owner": "simrat39",
-        "repo": "rust-tools.nvim"
-      },
-      "branch": "master",
-      "submodules": false,
-      "revision": "676187908a1ce35ffcd727c654ed68d851299d3e",
-      "url": "https://github.com/simrat39/rust-tools.nvim/archive/676187908a1ce35ffcd727c654ed68d851299d3e.tar.gz",
-      "hash": "0kalqhkbgl6idgzddg8d1dfp9gljjzcqsyri7gi51vfykixsfmlh"
-    },
     "rustaceanvim": {
       "type": "Git",
       "repository": {
