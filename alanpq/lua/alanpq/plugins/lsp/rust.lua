@@ -8,6 +8,102 @@ require("crates").setup({
 	},
 })
 
+-- true if the node at (row, col) has an ancestor of one of the given types (0-based)
+local function inside_node(bufnr, row, col, types)
+	local ok, parser = pcall(vim.treesitter.get_parser, bufnr, "rust")
+	if not ok or not parser then
+		return false
+	end
+	parser:parse()
+	local node = vim.treesitter.get_node({ bufnr = bufnr, pos = { row, col } })
+	while node do
+		if types[node:type()] then
+			return true
+		end
+		node = node:parent()
+	end
+	return false
+end
+
+-- Update (or create, when id is nil) a progress message; redraw so it shows during blocking work
+local function progress(id, title, msg, status, percent)
+	id = vim.api.nvim_echo({ { msg } }, status ~= "running", {
+		id = id,
+		kind = "progress",
+		title = title,
+		status = status,
+		percent = percent,
+	})
+	vim.cmd.redraw()
+	return id
+end
+
+-- LSP references, kept only where keep(bufnr, row, col) is true, shown in fzf-lua
+local function filtered_references(keep, title)
+	local id = progress(nil, title, "waiting for LSP references…", "running")
+	vim.lsp.buf.references({ includeDeclaration = false }, {
+		on_list = function(res)
+			local items = {}
+			local total = #res.items
+			local last_file
+			for i, item in ipairs(res.items) do
+				if item.filename ~= last_file then
+					last_file = item.filename
+					progress(
+						id,
+						title,
+						("filtering %d/%d: %s"):format(i, total, vim.fn.fnamemodify(item.filename, ":~:.")),
+						"running",
+						math.floor((i - 1) * 100 / total)
+					)
+				end
+				local bufnr = (item.bufnr and item.bufnr ~= 0) and item.bufnr or vim.fn.bufadd(item.filename)
+				vim.fn.bufload(bufnr)
+				if keep(bufnr, item.lnum - 1, item.col - 1) then
+					table.insert(items, item)
+				end
+			end
+			progress(id, title, ("%d/%d references kept"):format(#items, total), "success", 100)
+			if #items == 0 then
+				vim.notify("No matches for: " .. title, vim.log.levels.INFO)
+				return
+			end
+			vim.fn.setqflist({}, " ", { title = title, items = items })
+			require("fzf-lua").quickfix()
+		end,
+	})
+end
+
+local function rust_usages_no_imports()
+	filtered_references(function(b, r, c)
+		return not inside_node(b, r, c, { use_declaration = true })
+	end, "Usages (no imports)")
+end
+
+local function rust_usages_in_structs()
+	filtered_references(function(b, r, c)
+		return inside_node(b, r, c, { struct_item = true, enum_item = true })
+	end, "Usages in struct definitions")
+end
+
+vim.api.nvim_create_autocmd("FileType", {
+	pattern = "rust",
+	callback = function(ev)
+		vim.keymap.set(
+			"n",
+			"<leader>fu",
+			rust_usages_no_imports,
+			{ buffer = ev.buf, desc = "fzf lsp usages (rust: no imports)" }
+		)
+		vim.api.nvim_buf_create_user_command(
+			ev.buf,
+			"StructUsages",
+			rust_usages_in_structs,
+			{ desc = "Usages inside struct definitions" }
+		)
+	end,
+})
+
 vim.g.rustaceanvim = {
 	tools = {
 		code_actions = {
