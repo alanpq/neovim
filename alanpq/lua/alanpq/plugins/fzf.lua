@@ -5,7 +5,11 @@ WK.add({
 	{ "<leader>ff", "<cmd> FzfLua files<CR>", desc = "fzf files" },
 	{ "<leader>fg", "<cmd> FzfLua live_grep_native<CR>", desc = "fzf ripgrep (native)" },
 	{ "<leader>fG", "<cmd> FzfLua live_grep<CR>", desc = "fzf ripgrep" },
+
+	{ "<leader>fs", "<cmd> FzfLua lsp_document_symbols<CR>", desc = "fzf lsp symbols" },
+	{ "<leader>fS", "<cmd> FzfLua lsp_live_workspace_symbols<CR>", desc = "fzf lsp symbols (live workspace)" },
 	{ "<leader>fu", "<cmd> FzfLua lsp_references<CR>", desc = "fzf lsp usages" },
+
 	{ "<leader>fr", "<cmd> FzfLua resume<CR>", desc = "fzf resume" },
 	{ "<leader>fb", "<cmd> FzfLua buffers<CR>", desc = "fzf buffers" },
 	{ "<leader>la", "<cmd> FzfLua lsp_code_actions<CR>", desc = "fzf code actions" },
