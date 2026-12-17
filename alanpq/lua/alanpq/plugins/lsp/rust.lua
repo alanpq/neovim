@@ -8,14 +8,31 @@ require("crates").setup({
 	},
 })
 
--- true if the node at (row, col) has an ancestor of one of the given types (0-based)
-local function inside_node(bufnr, row, col, types)
-	local ok, parser = pcall(vim.treesitter.get_parser, bufnr, "rust")
-	if not ok or not parser then
-		return false
+-- Syntax tree root of a file, parsed once. Loaded buffers use their (possibly unsaved) contents;
+-- others are parsed straight from disk, so no buffer is loaded and no FileType/LSP autocmds fire.
+local function rust_root(filename, loaded)
+	local bufnr = loaded[filename]
+	local ok, parser
+	if bufnr then
+		ok, parser = pcall(vim.treesitter.get_parser, bufnr, "rust")
+	else
+		local fd = io.open(filename, "rb")
+		if not fd then
+			return nil
+		end
+		local src = fd:read("*a")
+		fd:close()
+		ok, parser = pcall(vim.treesitter.get_string_parser, src, "rust")
 	end
-	parser:parse()
-	local node = vim.treesitter.get_node({ bufnr = bufnr, pos = { row, col } })
+	if not ok or not parser then
+		return nil
+	end
+	return parser:parse()[1]:root()
+end
+
+-- true if the node at (row, col) has an ancestor of one of the given types (0-based)
+local function inside_node(root, row, col, types)
+	local node = root:named_descendant_for_range(row, col, row, col)
 	while node do
 		if types[node:type()] then
 			return true
@@ -25,9 +42,9 @@ local function inside_node(bufnr, row, col, types)
 	return false
 end
 
--- Update (or create, when id is nil) a progress message; redraw so it shows during blocking work
+-- Update (or create, when id is nil) a progress message
 local function progress(id, title, msg, status, percent)
-	id = vim.api.nvim_echo({ { msg } }, status ~= "running", {
+	return vim.api.nvim_echo({ { msg } }, status ~= "running", {
 		id = id,
 		kind = "progress",
 		source = "alanpq.rust",
@@ -35,55 +52,124 @@ local function progress(id, title, msg, status, percent)
 		status = status,
 		percent = percent,
 	})
-	vim.cmd.redraw()
-	return id
 end
 
--- LSP references, kept only where keep(bufnr, row, col) is true, shown in fzf-lua
+local on_key_ns = vim.api.nvim_create_namespace("alanpq.rust.usages")
+local active -- in-flight filtered_references run
+local SLICE_NS = 15e6 -- work this long before yielding to the event loop
+
+-- LSP references, kept only where keep(root, row, col) is true, shown in fzf-lua.
+-- Runs in slices so the editor stays usable; <C-c> or rerunning while it runs cancels it.
 local function filtered_references(keep, title)
-	local id = progress(nil, title, "waiting for LSP references…", "running")
-	vim.lsp.buf.references({ includeDeclaration = false }, {
-		on_list = function(res)
-			local items = {}
-			local total = #res.items
-			local last_file
-			for i, item in ipairs(res.items) do
-				if item.filename ~= last_file then
-					last_file = item.filename
-					progress(
-						id,
-						title,
-						("filtering %d/%d: %s"):format(i, total, vim.fn.fnamemodify(item.filename, ":~:.")),
-						"running",
-						math.floor((i - 1) * 100 / total)
-					)
-				end
-				local bufnr = (item.bufnr and item.bufnr ~= 0) and item.bufnr or vim.fn.bufadd(item.filename)
-				vim.fn.bufload(bufnr)
-				if keep(bufnr, item.lnum - 1, item.col - 1) then
-					table.insert(items, item)
+	if active then
+		active.cancel()
+		return
+	end
+	local job = {}
+	active = job
+	local id = progress(nil, title, "waiting for LSP references… (<C-c> to cancel)", "running")
+	local cancel_request
+
+	local function finish(msg, status)
+		if active ~= job then
+			return
+		end
+		active = nil
+		vim.on_key(nil, on_key_ns)
+		progress(id, title, msg, status, status == "success" and 100 or nil)
+	end
+	function job.cancel()
+		job.cancelled = true
+		if cancel_request then
+			cancel_request()
+		end
+		finish("cancelled", "failed")
+	end
+	vim.on_key(function(key)
+		if key == "\3" then
+			vim.schedule(job.cancel)
+		end
+	end, on_key_ns)
+
+	local win = vim.api.nvim_get_current_win()
+	cancel_request = vim.lsp.buf_request_all(0, "textDocument/references", function(client)
+		local params = vim.lsp.util.make_position_params(win, client.offset_encoding)
+		params.context = { includeDeclaration = false }
+		return params
+	end, function(results)
+		if job.cancelled then
+			return
+		end
+		local refs = {}
+		for client_id, res in pairs(results) do
+			local client = vim.lsp.get_client_by_id(client_id)
+			if res.result and client then
+				vim.list_extend(refs, vim.lsp.util.locations_to_items(res.result, client.offset_encoding))
+			end
+		end
+		if #refs == 0 then
+			finish("no references found", "failed")
+			return
+		end
+
+		-- refs come sorted by file, so each file's references are contiguous
+		local co
+		co = coroutine.create(function()
+			local kept = {}
+			local slice_start = vim.uv.hrtime()
+			local loaded = {} -- loaded buffers by exact file name
+			for _, b in ipairs(vim.api.nvim_list_bufs()) do
+				if vim.api.nvim_buf_is_loaded(b) then
+					loaded[vim.api.nvim_buf_get_name(b)] = b
 				end
 			end
-			progress(id, title, ("%d/%d references kept"):format(#items, total), "success", 100)
-			if #items == 0 then
-				vim.notify("No matches for: " .. title, vim.log.levels.INFO)
+			local root, root_file
+			for i, item in ipairs(refs) do
+				if item.filename ~= root_file then
+					if vim.uv.hrtime() - slice_start > SLICE_NS then
+						progress(id, title, ("filtering %d/%d (<C-c> to cancel)"):format(i, #refs), "running",
+							math.floor((i - 1) * 100 / #refs))
+						vim.schedule(function()
+							local ok, err = coroutine.resume(co)
+							if not ok then
+								finish("error: " .. tostring(err), "failed")
+							end
+						end)
+						coroutine.yield()
+						if job.cancelled then
+							return
+						end
+						slice_start = vim.uv.hrtime()
+					end
+					root_file, root = item.filename, rust_root(item.filename, loaded)
+				end
+				if root and keep(root, item.lnum - 1, item.col - 1) then
+					table.insert(kept, item)
+				end
+			end
+			finish(("%d/%d references kept"):format(#kept, #refs), "success")
+			if #kept == 0 then
 				return
 			end
-			vim.fn.setqflist({}, " ", { title = title, items = items })
+			vim.fn.setqflist({}, " ", { title = title, items = kept })
 			require("fzf-lua").quickfix()
-		end,
-	})
+		end)
+		local ok, err = coroutine.resume(co)
+		if not ok then
+			finish("error: " .. tostring(err), "failed")
+		end
+	end)
 end
 
 local function rust_usages_no_imports()
-	filtered_references(function(b, r, c)
-		return not inside_node(b, r, c, { use_declaration = true })
+	filtered_references(function(root, r, c)
+		return not inside_node(root, r, c, { use_declaration = true })
 	end, "Usages (no imports)")
 end
 
 local function rust_usages_in_structs()
-	filtered_references(function(b, r, c)
-		return inside_node(b, r, c, { struct_item = true, enum_item = true })
+	filtered_references(function(root, r, c)
+		return inside_node(root, r, c, { struct_item = true, enum_item = true })
 	end, "Usages in struct definitions")
 end
 
