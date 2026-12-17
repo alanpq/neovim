@@ -30,6 +30,7 @@ local function progress(id, title, msg, status, percent)
 	id = vim.api.nvim_echo({ { msg } }, status ~= "running", {
 		id = id,
 		kind = "progress",
+		source = "alanpq.rust",
 		title = title,
 		status = status,
 		percent = percent,
