@@ -1,3 +1,6 @@
+vim.opt.showmode = false
+vim.opt.cmdheight = 0
+
 require("bufferline").setup({
 	options = {
 		close_command = function(bufnum)
